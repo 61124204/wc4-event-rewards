@@ -803,28 +803,77 @@ function allowed(r){
   return out;
 }
 onmessage=({data})=>{
-  const rows=data.history.map(prepare);
-  for(const r of rows)r.prefix=allowed(r);
-  rows.sort((a,b)=>a.prefix.length-b.prefix.length);
-  const first=rows[0], target=prepare(data.target);
-  let inv=1;for(let i=0;i<5;i++)inv=Math.imul(inv,2-Math.imul(first.mul,inv));
-  const patterns=new Map();let matched=0,overflow=false,lastHash=null;
-  for(let j=0;j<first.prefix.length;j++){
-    let state=first.prefix[j]*65536;
-    let hash=Math.imul(state-first.add,inv);
-    for(let lo=0;lo<65536;lo++,state++,hash=(hash+inv)|0){
-      if(!simulate(first,state,true))continue;
-      let ok=true;
-      for(let i=1;i<rows.length;i++){const r=rows[i];if(!simulate(r,Math.imul(hash,r.mul)+r.add,true)){ok=false;break}}
-      if(!ok)continue;
-      matched++;
-      lastHash=hash & 0x7fffffff;
-      simulate(target,Math.imul(hash,target.mul)+target.add,false);
-      const key=target.counts.join(',');
-      if(patterns.has(key))continue;
-      if(patterns.size<30)patterns.set(key,Array.from(target.counts));else overflow=true;
+  function variants(row){
+    const start=row.progress||0,end=row.maxProgress??start;
+    return Array.from({length:end-start+1},(_,i)=>prepare({...row,progress:start+i,offset:row.offset+173*i,skip:row.skip+i}));
+  }
+  const groups=new Map(), history=data.history.map(variants);
+  history.forEach((rows,i)=>{
+    const key=rows[0].group||'record'+i;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(rows);
+  });
+  const tests=[];
+  for(const [key,rows] of groups){
+    const choices=[];
+    for(const r of rows[0]){
+      const batch=rows.map(v=>v.find(x=>x.progress===r.progress));
+      if(batch.every(Boolean))choices.push(batch);
     }
-    if(j%32===0)postMessage({progress:(j+1)/first.prefix.length});
+    tests.push({key,choices});
+  }
+  const targets=variants(data.target),shared=tests.find(t=>t.key===data.target.group);
+  const patterns=new Map();let matched=0,lastHash=null,overflow=false;
+  const fits=(r,h)=>simulate(r,Math.imul(h,r.mul)+r.add,true);
+  function accept(h){
+    if(!tests.every(t=>t.choices.some(b=>b.every(r=>fits(r,h)))))return;
+    let valid=false;
+    for(const t of targets){
+      if(shared && !shared.choices.some(b=>b[0].progress===t.progress && b.every(r=>fits(r,h))))continue;
+      valid=true;
+      if(overflow)break;
+      simulate(t,Math.imul(h,t.mul)+t.add,false);
+      const key=t.counts.join(',');
+      if(!patterns.has(key)){
+        if(patterns.size<30)patterns.set(key,Array.from(t.counts));else overflow=true;
+      }
+    }
+    if(valid){matched++;lastHash=h;}
+  }
+  // With a power-of-two pool and only low-quality observed items, matching
+  // depends exclusively on the lowest 16 + log2(pool size) bits of the seed.
+  function lowBits(r){
+    const n=r.all.length;
+    return !r.med.length && n && !(n&(n-1)) && r.limit>0 && !r.high.some((v,i)=>v&&r.want[i]) ? 16+Math.log2(n) : 0;
+  }
+  const filters=tests.map(t=>t.choices.map(b=>b.filter(lowBits))).filter(c=>c.length && c.every(b=>b.length));
+  if(tests.every(t=>t.choices.length)){
+    if(filters.length){
+      const stride=2**Math.max(...filters.flat(2).map(lowBits));
+      for(let low=0;low<stride;low++){
+        if(!(low%2048))postMessage({progress:low/stride});
+        if(filters.every(c=>c.some(b=>b.every(r=>fits(r,low)))))
+          for(let h=low;h<0x80000000;h+=stride)accept(h);
+      }
+    }else{
+      for(const rows of history)for(const r of rows)r.prefix=allowed(r);
+      const cost=rows=>rows.reduce((sum,r)=>sum+r.prefix.length,0);
+      const rows=history.sort((a,b)=>cost(a)-cost(b))[0],total=cost(rows);let done=0;
+      for(let k=0;k<rows.length;k++){
+        const r=rows[k];let inv=1;
+        for(let i=0;i<5;i++)inv=Math.imul(inv,2-Math.imul(r.mul,inv));
+        for(const upper of r.prefix){
+          let state=upper*65536,h=Math.imul(state-r.add,inv);
+          for(let lo=0;lo<65536;lo++,state++,h=(h+inv)|0){
+            if(!simulate(r,state,true))continue;
+            let seen=false;
+            for(let i=0;i<k;i++)if(fits(rows[i],h)){seen=true;break}
+            if(!seen)accept(h&0x7fffffff);
+          }
+          if(!(++done%32))postMessage({progress:done/total});
+        }
+      }
+    }
   }
   postMessage({matched,uniqueHash:matched===1?lastHash:null,patterns:[...patterns.values()],overflow});
 };
@@ -865,8 +914,22 @@ function getTagProps(q) {
   return { tagType: 'info', extraClass: '' };
 }
 
+function cycleDates(c) {
+  const dates=[c.date], today=new Date(Date.now()+28800000).toISOString().slice(0,10);
+  let day=new Date(c.date);
+  while(c.cycle){
+    if(c.cycle===365) day=new Date(Date.UTC(day.getUTCFullYear()+1,Number(c.date.slice(5,7))-1,Number(c.date.slice(8))));
+    else day.setUTCDate(day.getUTCDate()+c.cycle);
+    const next=day.toISOString().slice(0,10);
+    if(next>today)break;
+    dates.push(next);
+  }
+  return dates;
+}
 function resetDiff(f) {
   const c = current(f);
+  f.round=cycleDates(c).length-1;
+  f.mode=c.cycle?'unknown':'exact';
   f.diff = c.p.findIndex(a => a.length);
   f.tier = 0;
   f.progress = 0;
@@ -909,12 +972,12 @@ const BoxPicker = {
     });
     function onDiffChange() {
       f.tier = 0;
-      f.progress = 0;
+      if(!cal.value.cycle) f.progress = 0;
     }
     return {
       eventGroups,
       groupNames,
-      issues,
+      issues,cycleDates,
       cal,
       diffOptions,
       tierOptions,
@@ -961,7 +1024,13 @@ const BoxPicker = {
           </el-form-item>
         </el-col>
         <el-col :xs="24" :sm="12">
-          <el-form-item :label="cal && cal.type === 2 ? '重开与重置次数之和' : '重开次数'">
+          <template v-if="cal.cycle">
+            <el-form-item label="实际活动期次"><el-select v-model="form.round" @change="form.progress=Math.min(form.progress,form.round)"><el-option v-for="(day,i) in cycleDates(cal)" :key="day" :value="i" :label="day"></el-option></el-select></el-form-item>
+            <el-form-item label="周期次数条件"><el-select v-model="form.mode"><el-option label="已通过次数（确切）" value="exact"></el-option><el-option label="至少通过次数" value="minimum"></el-option><el-option label="不确定" value="unknown"></el-option></el-select></el-form-item>
+<el-form-item v-if="form.mode!=='unknown'" label="次数"><el-input-number v-model="form.progress" :min="0" :max="form.round" :precision="0" :value-on-clear="0"></el-input-number></el-form-item>
+<small>按存档经历的换期次数计算。首次建立为 0，换期时即使没有通关也会增加。</small>
+          </template>
+          <el-form-item v-else :label="cal && cal.type === 2 ? '重开与重置次数之和' : '重开次数'">
             <el-input-number
               v-model="form.progress"
               :min="0"
@@ -994,7 +1063,10 @@ function box(f) {
   const c = current(f);
   const d = f.diff;
   const t = f.tier;
-  const p = f.progress ?? 0;
+  const round=c.cycle?f.round:0, mode=c.cycle?f.mode:'exact';
+  const p=mode==='unknown'?0:f.progress||0;
+  const date=c.cycle?cycleDates(c)[round]:c.date;
+  const label=mode==='unknown'?'不确定（0–'+round+'）':mode==='minimum'?'至少 '+p:String(p);
   const r = D.prizes[c.p[d][t]];
   const other = r.PrizeItem.filter(id => !(id in D.quality));
   const all = other.length ? other : r.PrizeItem;
@@ -1003,10 +1075,10 @@ function box(f) {
     issue: c.id,
     diff: d,
     tier: t,
-    progress: p,
+    progress:p, round, mode, maxProgress:mode==='exact'?p:round, group:c.cycle?c.id+'@'+date:'',
     title: c.name + ' · 第 ' + (t + 1) + ' 档',
-    meta: c.date + ' · ' + difficultyName(c, d) + ' · 进度 ' + p,
-    key: [c.id, d, t, p].join('/'),
+    meta: date + ' · ' + difficultyName(c,d) + (c.cycle?' · 换期次数 ':' · 进度 ') + label,
+    key: [c.id, d, t, c.cycle?date:p].join('/'),
     fixed: r,
     offset: 37 * c.id + 491 * d + 173 * p + 11 * t,
     skip: c.id % 50 + 3 * t + p + 1,
@@ -1177,6 +1249,7 @@ const app = Vue.createApp({
       hist.diff = r.diff;
       hist.tier = r.tier;
       hist.progress = r.progress;
+      hist.round=r.round??0; hist.mode=r.mode||'exact';
       const restored = {};
       r.ids.forEach((id, i) => { restored[id] = r.want[i] || 0; });
       qty.value = restored;
@@ -1268,16 +1341,7 @@ const app = Vue.createApp({
           );
           outcomes.value = d.patterns.map(x => buildEntries(t, x));
         };
-        const payload = {
-          history: records.value.map(r => ({
-            ids: r.ids, med: r.med, all: r.all, low: r.low, high: r.high,
-            n: r.n, limit: r.limit, offset: r.offset, skip: r.skip, want: r.want
-          })),
-          target: {
-            ids: t.ids, med: t.med, all: t.all, low: t.low, high: t.high,
-            n: t.n, limit: t.limit, offset: t.offset, skip: t.skip
-          }
-        };
+        const payload={history:records.value,target:t};
         worker.postMessage(JSON.parse(JSON.stringify(payload)));
       } catch (e) {
         cancel();

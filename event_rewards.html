@@ -238,6 +238,11 @@ body{min-height:100vh;color:#20375a;background:#dce9ff;background-image:radial-g
           </el-col>
 
 
+          <el-col v-if="currentCal && currentCal.cycle" :xs="24" :sm="12" :md="8">
+            <el-form-item label="周期次数条件"><el-select v-model="cycleMode"><el-option label="已通过次数（确切）" value="exact"></el-option><el-option label="至少通过次数" value="minimum"></el-option><el-option label="不确定" value="unknown"></el-option></el-select></el-form-item>
+<el-form-item v-if="cycleMode!=='unknown'" label="次数"><el-input-number v-model="cycleCount" :min="0" :max="currentCal.round" :precision="0" :value-on-clear="0"></el-input-number></el-form-item>
+<small>按存档经历的换期次数计算。首次建立为 0，换期时即使没有通关也会增加。</small>
+          </el-col>
           <el-col v-if="currentCal && currentCal.type === 2" :xs="24" :sm="12" :md="8">
             <el-form-item label="本期该难度行动重置次数">
               <el-input-number
@@ -320,7 +325,7 @@ body{min-height:100vh;color:#20375a;background:#dce9ff;background-image:radial-g
         </el-table-column>
       </el-table>
 
-      <div v-if="tierRows.length > 1 && !tierRows.some(row => row.pending) && totalRewards.length" class="summary-box">
+      <div v-if="(!currentCal.cycle || cycleMode==='exact' || currentCal.round===(cycleMode==='unknown'?0:cycleCount)) && tierRows.length > 1 && !tierRows.some(row => row.pending) && totalRewards.length" class="summary-box">
         <div class="summary-title">全部档位合计</div>
         <div class="reward-wrap">
           <el-tag
@@ -536,14 +541,15 @@ function expandCalendar(through) {
     let start = nextStarts[index];
     while (start <= through) {
       const date = iso(start);
-      const occurrence = {...c, date, key: c.id + '@' + date};
+      const round=c.cycle===365?new Date(start).getUTCFullYear()-Number(c.date.slice(0,4)):c.cycle?Math.round((start-Date.parse(c.date))/(DAY*c.cycle)):0;
+      const occurrence = {...c, date, round, key: c.id + '@' + date};
       occurrences.push(occurrence);
       const end = start + Math.max(1, c.days) * DAY;
       for (let time = start; time < end; time += DAY) {
         const day = iso(time);
         daily.set(day, [...(daily.get(day) || []), occurrence]);
       }
-      start = c.cycle > 0 ? start + c.cycle * DAY : Infinity;
+      start = c.cycle===365 ? Date.UTC(new Date(start).getUTCFullYear()+1,Number(c.date.slice(5,7))-1,Number(c.date.slice(8))) : c.cycle>0 ? start+c.cycle*DAY : Infinity;
     }
     nextStarts[index] = start;
   });
@@ -617,7 +623,7 @@ const app = createApp({
     const eventId = ref(101);
     const issueId = ref(null);
     const diff = ref(0);
-    const reopen = ref(0);
+    const reopen = ref(0),cycleMode=ref('unknown'),cycleCount=ref(0);
     const unlocked=Vue.reactive([0,0]), earliest=Vue.reactive([1,1]);
     const used=Vue.reactive([0,0]), claimed=Vue.reactive([[],[]]);
     const reset=computed({get:()=>used[diff.value]||0,set:value=>{used[diff.value]=value??0}});
@@ -704,6 +710,7 @@ const app = createApp({
     });
     Vue.watch(()=>currentCal.value?.key,()=>{
       wanted.value=wanted.value.filter(n=>availablePieces.value.includes(n));
+      cycleCount.value=0;cycleMode.value='unknown';
       unlocked.fill(0); earliest.fill(1); used.fill(0);claimed[0]=[];claimed[1]=[];budget.value=2;
     },{flush:'sync'});
     Vue.watch(wanted,names=>{for(const n of names)if(limits[n]==null)limits[n]=0});
@@ -784,21 +791,26 @@ const app = createApp({
       const r = Number.isInteger(reopen.value) ? reopen.value : 0;
       const s = c.type === 2 && Number.isInteger(reset.value) ? reset.value : 0;
 
-      return c.p[diff.value].map((_, i) => {
+      const start=c.cycle?(cycleMode.value==='unknown'?0:cycleCount.value||0):r;
+      const end=c.cycle && cycleMode.value!=='exact'?c.round:start;
+      const rows=[];
+      for(let count=start;count<=end;count++)rows.push(...c.p[diff.value].map((_,i)=>{
+        const tier=(c.cycle?'换期 '+count+' 次 · ':'')+'第 '+(i+1)+' 档';
         if(activeSeed.value===null && data.prizes[c.p[diff.value][i]].PrizeNum)
-          return {tier:`第 ${i+1} 档`,pending:true,rewards:[]};
-        const entries = [...predict(c, diff.value, i, r, s, activeSeed.value).entries()].sort((a, b) => {
+          return {tier,pending:true,rewards:[]};
+        const entries = [...predict(c, diff.value, i, count, s, activeSeed.value).entries()].sort((a, b) => {
           return (nameQuality.get(b[0]) || 0) - (nameQuality.get(a[0]) || 0);
         });
         return {
-          tier: `第 ${i + 1} 档`,
+          tier,
           rewards: entries.map(([name, qty]) => ({
             name,
             qty,
             ...getTagProps(name)
           }))
         };
-      });
+      }));
+      return rows;
     });
 
     const totalRewards = computed(() => {
@@ -829,7 +841,7 @@ const app = createApp({
       diff,
       diffOptions,
       currentDiffLabel,
-      reopen,
+      reopen,cycleMode,cycleCount,
       reset,
       tierRows,
       totalRewards,
