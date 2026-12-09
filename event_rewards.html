@@ -143,7 +143,7 @@ body{min-height:100vh;color:#20375a;background:#dce9ff;background-image:radial-g
 .plan-panel,.plan-step{padding:14px 16px;border:1px solid #c9dff4;border-radius:12px;background:rgba(242,249,255,.82);min-width:0}
 .plan-panel h4,.plan-step p{margin:0 0 8px}.plan-card .el-form-item{display:block;margin:0 0 12px}.plan-card .el-form-item__label{display:block;height:auto;line-height:1.45;margin:0 0 6px}
 .plan-card .el-input-number,.plan-card .el-select{width:100%}.plan-card .el-checkbox-group,.plan-card .reward-wrap{display:flex;flex-wrap:wrap;gap:4px 12px}.plan-card .el-checkbox{margin:0}
-.plan-card .plan-budget{max-width:300px;margin-top:14px}.plan-card .plan-list{display:grid;gap:8px;margin-top:12px}.plan-step header{display:flex;align-items:center;gap:10px;margin-bottom:8px}.plan-step small{color:#395a79}.plan-card .reward-wrap{margin:12px 0}
+.plan-card .plan-budget{max-width:300px;margin-top:14px}.plan-card .plan-scroll{margin-top:12px}.plan-card .plan-list{display:grid;gap:8px;padding-right:14px}.plan-scroll .el-scrollbar__wrap{overscroll-behavior-y:contain}.plan-step header{display:flex;align-items:center;gap:10px;margin-bottom:8px}.plan-step small{color:#395a79}.plan-card .reward-wrap{margin:12px 0}
 </style></head>
 <body>
 <div id="app" v-cloak>
@@ -284,9 +284,9 @@ body{min-height:100vh;color:#20375a;background:#dce9ff;background-image:radial-g
       <el-alert v-if="activeSeed===null || !wanted.length" :closable="false" type="info" :title="(activeSeed===null?'先在页首设置 UUID 或导入活动种子。':'选好碎片后自动计算。')"></el-alert>
       <template v-else-if="plan">
         <div class="reward-wrap"><el-tag v-for="(opt,j) in diffOptions" :key="opt.value" type="primary" effect="dark">{{opt.label}}再重置 {{plan.byDifficulty[j]}} 次</el-tag><el-tag v-for="name in wanted" :key="name">{{name}} × {{plan.totals[name]||0}}</el-tag></div>
-        <div class="plan-list" v-if="plan.steps.length"><section v-for="row in plan.steps" :key="row.title" class="plan-step">
+        <el-scrollbar v-if="plan.steps.length" height="clamp(220px, 50vh, 400px)" always class="plan-scroll" role="region" aria-label="领取步骤" tabindex="0"><div class="plan-list"><section v-for="row in plan.steps" :key="row.title" class="plan-step">
           <header><strong>{{row.title}}</strong></header><p>{{row.action}}</p><small v-if="row.loot">{{row.loot}}</small>
-        </section></div>
+        </section></div></el-scrollbar>
         <p v-else>剩余可领取的档位和重置方案中，没有选中碎片。</p>
       </template>
     </el-card>
