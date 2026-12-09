@@ -263,9 +263,6 @@ body{min-height:100vh;color:#20375a;background:#dce9ff;background-image:radial-g
     <el-card v-if="currentCal && currentCal.type===2" class="section-card plan-card" shadow="never">
       <template #header><div class="card-header"><strong>自定义碎片计划</strong><el-tag size="small">{{currentCal.name}} · {{currentCal.date}}</el-tag></div></template>
       <el-form label-position="top">
-        <el-form-item v-if="currentCal.cycle && cycleMode!=='exact' && currentCal.round>cycleFloor" label="按哪一种换期次数规划">
-          <el-input-number v-model="scenarioCount" :min="cycleFloor" :max="currentCal.round" :precision="0" controls-position="right"></el-input-number>
-        </el-form-item>
         <el-form-item label="想要的碎片"><el-select v-model="wanted" multiple filterable clearable placeholder="选择本期奖池中的碎片">
           <el-option v-for="name in availablePieces" :key="name" :label="name" :value="name"></el-option>
         </el-select></el-form-item>
@@ -287,11 +284,6 @@ body{min-height:100vh;color:#20375a;background:#dce9ff;background-image:radial-g
       <el-alert v-if="activeSeed===null || !wanted.length" :closable="false" type="info" :title="(activeSeed===null?'先在页首设置 UUID 或导入活动种子。':'选好碎片后自动计算。')"></el-alert>
       <template v-else-if="plan">
         <div class="reward-wrap"><el-tag type="primary" effect="dark">再重置 {{plan.resets}} 次</el-tag><el-tag v-for="name in wanted" :key="name">{{name}} × {{plan.totals[name]||0}}</el-tag></div>
-        <p v-if="currentCal.cycle">按换期 {{planCycle}} 次计算。</p>
-        <el-collapse><el-collapse-item title="对比每次重置后的目标碎片" name="rounds">
-          <p>每行单独预览该轮各档的掉落。跨轮实际可领的合计见上方计划。</p>
-          <el-table :data="roundPreview" stripe><el-table-column prop="label" label="难度 / 重置次数" width="150"></el-table-column><el-table-column prop="loot" label="未领取档位的目标碎片"></el-table-column></el-table>
-        </el-collapse-item></el-collapse>
         <div class="plan-list" v-if="plan.steps.length"><section v-for="row in plan.steps" :key="row.title" class="plan-step">
           <header><strong>{{row.title}}</strong></header><p>{{row.action}}</p><small v-if="row.loot">{{row.loot}}</small>
         </section></div>
@@ -306,17 +298,13 @@ body{min-height:100vh;color:#20375a;background:#dce9ff;background-image:radial-g
             <el-tag v-if="currentCal" size="small" type="info" effect="plain">
               {{ currentCal.date }}
             </el-tag>
-            <el-tag v-if="currentDiffLabel && !(plan && detailMode==='plan')" size="small" effect="light">
+            <el-tag v-if="currentDiffLabel" size="small" effect="light">
               {{ currentDiffLabel }}
             </el-tag>
           </div>
         </div>
       </template>
 
-      <el-radio-group v-if="plan" v-model="detailMode" aria-label="奖励明细范围">
-        <el-radio-button value="plan">按推荐领取顺序</el-radio-button>
-        <el-radio-button value="current">查看当前轮全部档位</el-radio-button>
-      </el-radio-group>
       <el-table :data="tierRows" border stripe style="width: 100%">
         <el-table-column prop="tier" label="档位" width="100" align="center" />
         <el-table-column label="奖励内容">
@@ -726,46 +714,22 @@ const app = createApp({
       unlocked.fill(0); earliest.fill(1); used.fill(0);claimed[0]=[];claimed[1]=[];budget.value=2;
     },{flush:'sync'});
     Vue.watch(wanted,names=>{for(const n of names)if(limits[n]==null)limits[n]=0});
-    const scenarioCount=ref(0);
-    const cycleFloor=computed(()=>cycleMode.value==='unknown'?0:cycleCount.value||0);
-    const planCycle=computed(()=>currentCal.value?.cycle
-      ? (cycleMode.value==='exact'?cycleFloor.value:Math.min(currentCal.value.round,Math.max(cycleFloor.value,scenarioCount.value||0)))
-      : reopen.value||0);
-    Vue.watch([()=>currentCal.value?.key,cycleFloor],()=>{scenarioCount.value=cycleFloor.value},{flush:'sync'});
-    const planRounds=computed(()=>{
-      const c=currentCal.value;
-      if(!c || c.type!==2 || activeSeed.value===null || !wanted.value.length)return [];
-      return diffOptions.value.map(({value:d})=>Array.from({length:(budget.value||0)+1},(_,round)=>
-        c.p[d].map((_,i)=>{
-          const rewards=predict(c,d,i,planCycle.value,(used[d]||0)+round,activeSeed.value);
-          return wanted.value.map(name=>rewards.get(name)||0);
-        })));
-    });
-    const roundPreview=computed(()=>planRounds.value.flatMap((rounds,j)=>{
-      const {label,value:d}=diffOptions.value[j];
-      return rounds.map((tiers,r)=>{
-        const drops=[];
-        tiers.forEach((values,i)=>{
-          if(claimed[d].includes(i))return;
-          const items=values.flatMap((qty,k)=>qty?[wanted.value[k]+' × '+qty]:[]);
-          if(items.length)drops.push('第 '+(i+1)+' 档 · '+items.join('、'));
-        });
-        return {label:label+' · 累计 '+((used[d]||0)+r)+' 次',loot:drops.join(' ｜ ')||'无目标碎片'};
-      });
-    }));
     const plans=computed(()=>{
       const c=currentCal.value, targets=wanted.value, seed=activeSeed.value;
       if(!c||c.type!==2||seed===null||!targets.length)return [];
       const remaining=budget.value||0;
       const sides=diffOptions.value;
-      function routes({label,value:d},sideIndex){
+      function routes({label,value:d}){
         const n=c.p[d].length;
         const empty=targets.map(()=>0);
         const options=new Map();
         let frontier=[{previous:0,counts:empty,steps:[],work:0}];
         const countKey=counts=>counts.map((v,k)=>Math.min(v,limits[targets[k]]||Infinity)).join(',');
         for(let round=0;round<=remaining && frontier.length;round++){
-          const loot=planRounds.value[sideIndex][round];
+          const loot=c.p[d].map((_,i)=>{
+            const rewards=predict(c,d,i,reopen.value||0,used[d]+round,seed);
+            return targets.map(name=>rewards.get(name)||0);
+          });
           const nextRound=new Map();
           for(const {previous,counts,steps,work} of frontier){
           const open=round===0?unlocked[d]:0;
@@ -783,7 +747,7 @@ const app = createApp({
             }
             const title=label+' · '+(round?'第 '+(used[d]+round)+' 次重置后':'当前轮');
             const cost=work+end-open;
-            const row=(ids,reset)=>({title,difficulty:d,resetCount:(used[d]||0)+round,tiers:ids,action:(ids.length?'领取第 '+ids.join('、')+' 档。':'无需领取新档位。')+
+            const row=(ids,reset)=>({title, action:(ids.length?'领取第 '+ids.join('、')+' 档。':'无需领取新档位。')+
               (reset?'在解锁至第 '+end+' 档时重置'+label+'。':''),loot:details.join(' ｜ ')});
             const key=countKey(next);
             if(end===open || useful.includes(end)){
@@ -821,17 +785,9 @@ const app = createApp({
     });
     Vue.watch(plans,()=>{planIndex.value=0});
     const plan=computed(()=>plans.value[planIndex.value]||plans.value[0]);
-    const detailMode=ref('plan');
     const tierRows = computed(() => {
       const c = currentCal.value;
       if (!c || !c.p[diff.value]) return [];
-      if(plan.value && detailMode.value==='plan'){
-        return plan.value.steps.flatMap(step=>step.tiers.map(tier=>{
-          const drops=predict(c,step.difficulty,tier-1,planCycle.value,step.resetCount,activeSeed.value);
-          return {tier:(diffOptions.value.find(o=>o.value===step.difficulty).label)+' · 累计重置 '+step.resetCount+' 次 · 第 '+tier+' 档',
-            rewards:[...drops].map(([name,qty])=>({name,qty,...getTagProps(name)}))};
-        }));
-      }
       const r = Number.isInteger(reopen.value) ? reopen.value : 0;
       const s = c.type === 2 && Number.isInteger(reset.value) ? reset.value : 0;
 
@@ -876,7 +832,7 @@ const app = createApp({
     selectDefaultIssue();
 
     return {
-      detailMode,planCycle,cycleFloor,scenarioCount,roundPreview,wanted,limits,used,unlocked,earliest,claimed,budget,planIndex,plan,plans,isNightmare,availablePieces,
+      wanted,limits,used,unlocked,earliest,claimed,budget,planIndex,plan,plans,isNightmare,availablePieces,
       identityMode,identityInput,activeSeed,identityError,invalidate,resetIdentity,applyIdentity,activityLabel,mode,today,selectedDay,month,firstMonth,dayEvents,monthDays,blanks,daily,pickDay,pickEvent,moveMonth,eventGroups,
       eventId,
       issueId,
