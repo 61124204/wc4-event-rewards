@@ -159,7 +159,7 @@ body{min-height:100vh;color:#20375a;background:#dce9ff;background-image:radial-g
         </el-form-item>
         <el-form-item :label="identityMode==='uuid'?'档案 UUID（保留大小写）':'普通活动种子（十进制）'">
           <el-input v-model="identityInput" @input="invalidate" clearable autocomplete="off"
-            :placeholder="identityMode==='uuid'?'粘贴带连字符的完整 UUID':'粘贴历史奖励页锁定的种子'"></el-input>
+            :placeholder="identityMode==='uuid'?'粘贴完整档案标识，保留大小写':'粘贴历史奖励页锁定的种子'"></el-input>
         </el-form-item>
         <div class="identity-actions"><el-button type="primary" native-type="submit">应用</el-button>
         <el-button @click="resetIdentity">清除</el-button>
@@ -444,7 +444,6 @@ for (const [id, q] of Object.entries(data.quality)) {
   if (n) nameQuality.set(n, q);
 }
 
-// Native 33–64 byte hash branch, specialized to a 36-byte ASCII UUID.
 function readSession(key){try{return JSON.parse(sessionStorage.getItem(key))}catch{return null}}
 function writeSession(key,value){try{if(value===null)sessionStorage.removeItem(key);else sessionStorage.setItem(key,JSON.stringify(value))}catch{}}
 function uuidSeed(uuid) {
@@ -453,18 +452,63 @@ function uuidSeed(uuid) {
   const u=x=>BigInt.asUintN(64,x);
   const rotate=(x,n)=>(u(x)>>n)|u(x<<(64n-n));
   const mix=x=>u(x)^(u(x)>>47n);
-  const k0=0xc3a5c85c97cb3127n,k2=0x9ae16a3b2f90404fn;
-  let a=word(0)+(36n+word(20))*k0;
-  let b=rotate(a+word(8),7n), c=rotate(a,37n);
-  a+=word(8)+word(16);
-  const vf=a+word(24), vs=b+c+rotate(vf-word(8)-word(16),52n)+rotate(a,31n);
-  a=word(4)+word(16);
-  const z=word(28)+word(24);
-  c=rotate(a,37n); b=rotate(a+word(12),7n);
-  const extra=rotate(a+z,52n);
-  a+=word(12)+word(20);
-  const wf=a+z, ws=c+b+extra+rotate(a,31n);
-  return Number(BigInt.asUintN(32,mix(vs+mix((vf+ws)*k2+(wf+vs)*k0)*k0)*k2));
+  const k0=0xc3a5c85c97cb3127n, k1=0xb492b66fbe98f273n;
+  const k2=0x9ae16a3b2f90404fn, k3=0xc949d7c7509e6557n;
+  const size=bytes.byteLength, len=BigInt(size);
+  const seed=value=>Number(BigInt.asUintN(32,value));
+  function hashPair(a,b){
+    const mul=0x9ddfea08eb382d69n;
+    return u(mix((b^mix((a^b)*mul))*mul)*mul);
+  }
+  if(size<=3){
+    if(!size)return seed(k2);
+    const y=bytes.getUint8(0)+(bytes.getUint8(size>>1)<<8);
+    const z=size+(bytes.getUint8(size-1)<<2);
+    return seed(mix(BigInt(y)*k2 ^ BigInt(z)*k3)*k2);
+  }
+  if(size<=8){
+    const first=bytes.getUint32(0,true), last=bytes.getUint32(size-4,true);
+    return seed(hashPair(len+BigInt((first<<3)>>>0),BigInt(last)));
+  }
+  if(size<=16){
+    const last=word(size-8);
+    return seed(hashPair(word(0),rotate(last+len,len))^last);
+  }
+  if(size<=32){
+    const a=word(0)*k1, b=word(8), c=word(size-8)*k2, d=word(size-16)*k0;
+    return seed(hashPair(rotate(a-b,43n)+rotate(c,30n)+d,a+rotate(b^k3,20n)-c+len));
+  }
+  if(size<=64){
+    let z=word(24), a=word(0)+(len+word(size-16))*k0;
+    let b=rotate(a+z,52n), c=rotate(a,37n);
+    a+=word(8); c+=rotate(a,7n); a+=word(16);
+    const vf=a+z, vs=b+rotate(a,31n)+c;
+    a=word(16)+word(size-32); z+=word(size-8);
+    b=rotate(a+z,52n); c=rotate(a,37n);
+    a+=word(size-24); c+=rotate(a,7n); a+=word(size-16);
+    const wf=a+z, ws=b+rotate(a,31n)+c;
+    return seed(mix(vs+mix((vf+ws)*k2+(wf+vs)*k0)*k0)*k2);
+  }
+  function weakPair(offset,a,b){
+    a+=word(offset);
+    const z=word(offset+24), c=a;
+    b=rotate(b+a+z,21n);
+    a+=word(offset+8)+word(offset+16);
+    return [u(a+z),u(b+rotate(a,44n)+c)];
+  }
+  let x=word(size-40), y=word(size-16)+word(size-56);
+  let z=hashPair(word(size-48)+len,word(size-24));
+  let v=weakPair(size-64,len,z), w=weakPair(size-32,y+k1,x);
+  x=u(x*k1+word(0));
+  for(let offset=0;offset+64<size;offset+=64){
+    x=u(rotate(x+y+v[0]+word(offset+8),37n)*k1)^w[1];
+    y=u(rotate(y+v[1]+word(offset+48),42n)*k1+v[0]+word(offset+40));
+    z=u(rotate(z+w[0],33n)*k1);
+    v=weakPair(offset,v[1]*k1,x+w[0]);
+    w=weakPair(offset+32,z+w[1],y+word(offset+16));
+    [x,z]=[z,x];
+  }
+  return seed(hashPair(hashPair(v[0],w[0])+mix(y)*k1+z,hashPair(v[1],w[1])+x));
 }
 function predict(cal, difficulty, index, restarts, resets, seed) {
   const reward = data.prizes[cal.p[difficulty][index]];
@@ -583,7 +627,7 @@ const app = createApp({
       activeSeed.value=null;identityError.value='';
       const text=identityInput.value.trim();
       if(identityMode.value==='uuid'){
-        if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(text)){identityError.value='请输入完整的 36 位 UUID（含连字符）。';return}
+        if(!text){identityError.value='请输入档案标识。';return}
         activeSeed.value=uuidSeed(text);
       }else{
         if(!/^\d{1,10}$/.test(text)||Number(text)>4294967295){identityError.value='种子必须是 0 至 4294967295 的整数。';return}
