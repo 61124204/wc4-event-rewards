@@ -273,17 +273,17 @@ body{min-height:100vh;color:#20375a;background:#dce9ff;background-image:radial-g
           <div class="plan-grid"><section v-for="opt in diffOptions" :key="opt.value" class="plan-panel">
             <h4>{{opt.label}}</h4><div class="plan-fields">
             <el-form-item label="已用重置次数"><el-input-number v-model="used[opt.value]" :min="0" :value-on-clear="0" :precision="0" controls-position="right"></el-input-number></el-form-item>
+          <el-form-item label="本难度最多再重置几次"><el-input-number v-model="budget[opt.value]" :min="0" :precision="0" :value-on-clear="0" controls-position="right"></el-input-number></el-form-item>
             <el-form-item label="本轮已解锁至"><el-select v-model="unlocked[opt.value]"><el-option label="尚未解锁" :value="0"></el-option><el-option v-for="(_,i) in currentCal.p[opt.value]" :label="'第 '+(i+1)+' 档'" :value="i+1"></el-option></el-select></el-form-item>
             <el-form-item label="最早可重置时已解锁"><el-select v-model="earliest[opt.value]"><el-option v-for="(_,i) in currentCal.p[opt.value]" :label="'第 '+(i+1)+' 档'" :value="i+1"></el-option></el-select></el-form-item></div>
             <el-form-item label="本期已领取（含重置前）"><el-checkbox-group v-model="claimed[opt.value]"><el-checkbox v-for="(_,i) in currentCal.p[opt.value]" :key="i" :value="i">第 {{i+1}} 档</el-checkbox></el-checkbox-group></el-form-item>
           </section></div>
-          <el-form-item class="plan-budget" label="本次规划最多再重置几次（各难度合计）"><el-input-number v-model="budget" :min="0" :precision="0" :value-on-clear="0" controls-position="right"></el-input-number></el-form-item>
         </el-collapse-item></el-collapse>
       </el-form>
-      <p class="identity-note">本期每个难度的每档奖励只能领一次。重置前须领清已解锁档位。请按游戏内按钮实际开放进度设置最早重置档位，默认第 1 档即可重置。游戏重置次数不限，规划次数由你填写。多目标按片数等权计算，同分优先少重置。</p>
+      <p class="identity-note">本期每个难度的每档奖励只能领一次。重置前须领清已解锁档位。请按游戏内按钮实际开放进度设置最早重置档位，默认第 1 档即可重置。普通和困难分别规划，重置只改变本难度后续随机奖励。多目标按片数等权计算，同分优先少重置。</p>
       <el-alert v-if="activeSeed===null || !wanted.length" :closable="false" type="info" :title="(activeSeed===null?'先在页首设置 UUID 或导入活动种子。':'选好碎片后自动计算。')"></el-alert>
       <template v-else-if="plan">
-        <div class="reward-wrap"><el-tag type="primary" effect="dark">再重置 {{plan.resets}} 次</el-tag><el-tag v-for="name in wanted" :key="name">{{name}} × {{plan.totals[name]||0}}</el-tag></div>
+        <div class="reward-wrap"><el-tag v-for="(opt,j) in diffOptions" :key="opt.value" type="primary" effect="dark">{{opt.label}}再重置 {{plan.byDifficulty[j]}} 次</el-tag><el-tag v-for="name in wanted" :key="name">{{name}} × {{plan.totals[name]||0}}</el-tag></div>
         <div class="plan-list" v-if="plan.steps.length"><section v-for="row in plan.steps" :key="row.title" class="plan-step">
           <header><strong>{{row.title}}</strong></header><p>{{row.action}}</p><small v-if="row.loot">{{row.loot}}</small>
         </section></div>
@@ -627,7 +627,7 @@ const app = createApp({
     const unlocked=Vue.reactive([0,0]), earliest=Vue.reactive([1,1]);
     const used=Vue.reactive([0,0]), claimed=Vue.reactive([[],[]]);
     const reset=computed({get:()=>used[diff.value]||0,set:value=>{used[diff.value]=value??0}});
-    const wanted=ref([]), limits=Vue.reactive({}), budget=ref(2), planIndex=ref(0);
+    const wanted=ref([]), limits=Vue.reactive({}), budget=Vue.reactive([2,2]), planIndex=ref(0);
 
     const issueList = computed(() => {
       return occurrences
@@ -711,15 +711,15 @@ const app = createApp({
     Vue.watch(()=>currentCal.value?.key,()=>{
       wanted.value=wanted.value.filter(n=>availablePieces.value.includes(n));
       cycleCount.value=0;cycleMode.value='unknown';
-      unlocked.fill(0); earliest.fill(1); used.fill(0);claimed[0]=[];claimed[1]=[];budget.value=2;
+      unlocked.fill(0); earliest.fill(1); used.fill(0);claimed[0]=[];claimed[1]=[];budget.fill(2);
     },{flush:'sync'});
     Vue.watch(wanted,names=>{for(const n of names)if(limits[n]==null)limits[n]=0});
     const plans=computed(()=>{
       const c=currentCal.value, targets=wanted.value, seed=activeSeed.value;
       if(!c||c.type!==2||seed===null||!targets.length)return [];
-      const remaining=budget.value||0;
       const sides=diffOptions.value;
       function routes({label,value:d}){
+        const remaining=budget[d]||0;
         const n=c.p[d].length;
         const empty=targets.map(()=>0);
         const options=new Map();
@@ -771,15 +771,16 @@ const app = createApp({
       }
       const choices=sides.map(routes);
       let best=null;
-      function compare(counts,steps,resets,work){
+      function compare(counts,steps,byDifficulty,work){
+        const resets=byDifficulty.reduce((sum,n)=>sum+n,0);
         const score=counts.reduce((sum,v,k)=>sum+Math.min(v,limits[targets[k]]||Infinity),0);
         if(best && (score<best.score || (score===best.score && (resets>best.resets || (resets===best.resets && work>=best.work)))))return;
-        best={score,work,steps,resets,totals:Object.fromEntries(targets.map((name,k)=>[name,counts[k]]))};
+        best={score,work,steps,resets,byDifficulty,totals:Object.fromEntries(targets.map((name,k)=>[name,counts[k]]))};
       }
       for(const a of choices[0]){
-        if(choices.length===1)compare(a.counts,a.steps,a.resets,a.work);
-        else for(const b of choices[1])if(a.resets+b.resets<=remaining)
-          compare(a.counts.map((v,k)=>v+b.counts[k]),[...a.steps,...b.steps],a.resets+b.resets,a.work+b.work);
+        if(choices.length===1)compare(a.counts,a.steps,[a.resets],a.work);
+        else for(const b of choices[1])
+          compare(a.counts.map((v,k)=>v+b.counts[k]),[...a.steps,...b.steps],[a.resets,b.resets],a.work+b.work);
       }
       return best?[best]:[];
     });
