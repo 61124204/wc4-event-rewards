@@ -261,9 +261,9 @@ body{min-height:100vh;color:#20375a;background:#dce9ff;background-image:radial-g
     </el-card>
 
     <el-card v-if="currentCal && currentCal.type===2" class="section-card plan-card" shadow="never">
-      <template #header><div class="card-header"><strong>自定义碎片计划</strong><el-tag size="small">{{currentCal.name}} · {{currentCal.date}}</el-tag></div></template>
+      <template #header><div class="card-header"><strong>自定义奖励计划</strong><el-tag size="small">{{currentCal.name}} · {{currentCal.date}}</el-tag></div></template>
       <el-form label-position="top">
-        <el-form-item label="想要的碎片"><el-select v-model="wanted" multiple filterable clearable placeholder="选择本期奖池中的碎片">
+        <el-form-item label="目标奖励"><el-select v-model="wanted" multiple filterable clearable placeholder="选择本期碎片或徽记">
           <el-option v-for="name in availablePieces" :key="name" :label="name" :value="name"></el-option>
         </el-select></el-form-item>
         <el-form-item v-for="name in wanted" :key="name" :label="name+' · 目标数量（0 为尽量多拿）'">
@@ -280,14 +280,14 @@ body{min-height:100vh;color:#20375a;background:#dce9ff;background-image:radial-g
           </section></div>
         </el-collapse-item></el-collapse>
       </el-form>
-      <p class="identity-note">本期每个难度的每档奖励只能领一次。重置前须领清已解锁档位。请按游戏内按钮实际开放进度设置最早重置档位，默认第 1 档即可重置。普通和困难分别规划，重置只改变本难度后续随机奖励。多目标按片数等权计算，同分优先少重置。</p>
-      <el-alert v-if="activeSeed===null || !wanted.length" :closable="false" type="info" :title="(activeSeed===null?'先在页首设置 UUID 或导入活动种子。':'选好碎片后自动计算。')"></el-alert>
+      <p class="identity-note">本期每个难度的每档奖励只能领一次。重置前须领清已解锁档位。请按游戏内按钮实际开放进度设置最早重置档位，默认第 1 档即可重置。普通和困难分别规划，重置只改变本难度后续随机奖励。多目标按数量等权计算，同分优先少重置。</p>
+      <el-alert v-if="activeSeed===null || !wanted.length" :closable="false" type="info" :title="(activeSeed===null?'先在页首设置 UUID 或导入活动种子。':'选好奖励后自动计算。')"></el-alert>
       <template v-else-if="plan">
         <div class="reward-wrap"><el-tag v-for="(opt,j) in diffOptions" :key="opt.value" type="primary" effect="dark">{{opt.label}}再重置 {{plan.byDifficulty[j]}} 次</el-tag><el-tag v-for="name in wanted" :key="name">{{name}} × {{plan.totals[name]||0}}</el-tag></div>
         <el-scrollbar v-if="plan.steps.length" height="clamp(220px, 50vh, 400px)" always class="plan-scroll" role="region" aria-label="领取步骤" tabindex="0"><div class="plan-list"><section v-for="row in plan.steps" :key="row.title" class="plan-step">
           <header><strong>{{row.title}}</strong></header><p>{{row.action}}</p><small v-if="row.loot">{{row.loot}}</small>
         </section></div></el-scrollbar>
-        <p v-else>剩余可领取的档位和重置方案中，没有选中碎片。</p>
+        <p v-else>剩余可领取的档位和重置方案中，没有选中的奖励。</p>
       </template>
     </el-card>
     <el-card v-if="currentCal" shadow="never" class="section-card">
@@ -739,13 +739,16 @@ const app = createApp({
     }
 
     const isNightmare=computed(()=>!!currentCal.value?.name.includes('噩梦'));
+    const isBadge=id=>(id>=301 && id<=305)||(id>=311 && id<=315);
     const availablePieces=computed(()=>{
       const names=new Set();
       for(const prizeId of currentCal.value?.p.flat()||[]){
         const r=data.prizes[prizeId];
         if(!r)continue;
         if(!r.PrizeNum){
-          for(let i=0;i<r.PrizeItem.length;i+=2)if(r.PrizeItem[i] in data.quality)names.add(data.names[r.PrizeItem[i]]);
+          for(let i=0;i<r.PrizeItem.length;i+=2)if(r.PrizeItem[i] in data.quality || isBadge(r.PrizeItem[i]))names.add(data.names[r.PrizeItem[i]]);
+        }else if(r.PrizeItem.some(id=>!(id in data.quality))){
+          for(const id of r.PrizeItem)if(isBadge(id))names.add(data.names[id]);
         }else if(r.PrizeItem.every(id=>id in data.quality)){
           for(const id of r.PrizeItem)if(data.quality[id]<3||r.BestQualityLimit>0)names.add(data.names[id]);
         }
